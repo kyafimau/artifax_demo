@@ -1,0 +1,6 @@
+__pycache__
+models\leather_detail_segmentation
+models\leather_piece_segmentation
+models\lp_roi_rfdetrs512.onnx
+models\rfdetr_kps_576.onnx
+models\stitching_rfdetrm216_seg.onnx
