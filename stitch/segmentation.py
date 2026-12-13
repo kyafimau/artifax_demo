@@ -230,20 +230,22 @@ class Segmentor:
 
 if __name__ == "__main__":
     im = cv2.imread(
-        fr"C:\Users\k2.efimov\scripts\rfx_leathher\data\defects\o1\images\Image__2026-12-04__13-11-39.png"
+        fr"C:\Users\k2.efimov\scripts\rfx_leathher\data\final\o1\images\stitch_view\Image__2026-12-09__15-07-32.png"
     )
     segmentor = Segmentor(device="cpu")
     results = segmentor.process(im)
 
     vis = im.copy()
-    for i, stitch_mask in enumerate(results["stitch_masks"]):
-        vis = segmentor.draw_stitch_mask(vis, stitch_mask, color=STITCH_COLORS[i])
-    vis = segmentor.draw_stitch_line(vis, results["stitch_lines"], color=(0,0,0), thickness=2)
-    vis = segmentor.draw_roi(vis, color=(170,170,170))
-    stitch_analysis_graph = segmentor.plot_lines_analysis(results["stitch_analysis"])
+    mask = results["mask"]
+
+    # for i, stitch_mask in enumerate(results["stitch_masks"]):
+    #     vis = segmentor.draw_stitch_mask(vis, stitch_mask, color=STITCH_COLORS[i])
+    # vis = segmentor.draw_stitch_line(vis, results["stitch_lines"], color=(0,0,0), thickness=2)
+    # vis = segmentor.draw_roi(vis, color=(170,170,170))
+    # stitch_analysis_graph = segmentor.plot_lines_analysis(results["stitch_analysis"])
 
     # cv2.imwrite(os.path.join(out_dir, "mask_merged_overlay.png"), vis)
     plt.figure()
-    plt.imshow(cv2.cvtColor(vis, cv2.COLOR_BGR2RGB))
+    plt.imshow(mask)
     plt.show()
 
