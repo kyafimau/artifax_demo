@@ -20,15 +20,6 @@ intersection = 0.5
 linestep = 10
 conf=0.5
 
-arc_points = 120
-smooth_sigma = 2.0
-valid_s_lo = 0.08
-valid_s_hi = 0.92
-localize_s_lo = 0.15
-localize_s_hi = 0.85
-
-detrend_degree = 2
-huber_delta = 1.2
-huber_iters = 20
-
-deviation_tolerance_pct = 2.0
+distance_tolerance_pct = 10.0
+deviation_y_lo = 0.1
+deviation_y_hi = 0.9

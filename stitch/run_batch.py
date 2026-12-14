@@ -15,8 +15,8 @@ from pathlib import Path
 from stitch.analyze import Segmentation, StitchAnalysis
 
 
-IN_DIR = Path(r"C:\Users\k2.efimov\scripts\rfx_leathher\data\final\o1\images\stitch_view\right")
-OUT_DIR = Path(r"C:\Users\k2.efimov\scripts\rfx_leathher\data\final\o1\images\stitch_view\right\results")
+IN_DIR = Path(r"C:\Users\k2.efimov\scripts\rfx_leathher\data\final\o1\images\stitch_view\left")
+OUT_DIR = Path(r"C:\Users\k2.efimov\scripts\rfx_leathher\data\final\o1\images\stitch_view\left\results")
 
 
 def main():
@@ -44,12 +44,12 @@ def main():
                 continue
 
             overlay = sa.draw_overlay(img, res["stitch_masks"])
-            plot = sa.plot(analysis)
+            # plot = sa.plot(analysis)
             check = sa.check_deviation(res["stitch_masks"], analysis)
             deviation_img = sa.draw_deviation(img, check)
 
             cv2.imwrite(str(OUT_DIR / "overlay" / f"{p.stem}.png"), cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR))
-            cv2.imwrite(str(OUT_DIR / "plot" / f"{p.stem}.png"), cv2.cvtColor(plot, cv2.COLOR_RGB2BGR))
+            # cv2.imwrite(str(OUT_DIR / "plot" / f"{p.stem}.png"), cv2.cvtColor(plot, cv2.COLOR_RGB2BGR))
             cv2.imwrite(str(OUT_DIR / "deviation" / f"{p.stem}.png"), cv2.cvtColor(deviation_img, cv2.COLOR_RGB2BGR))
 
             print(f"[{i}/{len(paths)}] saved {p.stem}", flush=True)

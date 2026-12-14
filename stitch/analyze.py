@@ -120,52 +120,6 @@ class StitchAnalysis:
     def __init__(self):
         self.linestep = cfg.linestep
 
-    @staticmethod
-    def _gaussian_smooth_1d(values, sigma):
-        v = np.asarray(values, dtype=np.float64)
-        if sigma <= 0 or len(v) < 3:
-            return v.copy()
-        radius = max(1, int(round(4.0 * sigma)))
-        radius = min(radius, len(v) - 1)
-        x = np.arange(-radius, radius + 1, dtype=np.float64)
-        kernel = np.exp(-0.5 * (x / sigma) ** 2)
-        kernel /= kernel.sum()
-        padded = np.pad(v, radius, mode="reflect")
-        return np.convolve(padded, kernel, mode="valid")
-
-    @staticmethod
-    def _arc_resample(pts, n):
-        pts = np.asarray(pts, dtype=np.float64)
-        ds = np.linalg.norm(np.diff(pts, axis=0), axis=1)
-        s = np.concatenate([[0.0], np.cumsum(ds)])
-        total = float(s[-1])
-        if total < 1e-6:
-            return pts.copy(), np.linspace(0.0, 1.0, len(pts))
-        s_new = np.linspace(0.0, total, n)
-        x_new = np.interp(s_new, s, pts[:, 0])
-        y_new = np.interp(s_new, s, pts[:, 1])
-        return np.column_stack([x_new, y_new]), s_new / total
-
-    @staticmethod
-    def _perp_dist_polyline(pts, target):
-        a = target[:-1]
-        b = target[1:]
-        ab = b - a
-        ab2 = np.sum(ab * ab, axis=1) + 1e-12
-        ap = pts[:, None, :] - a[None, :, :]
-        t = np.clip(np.sum(ap * ab[None, :, :], axis=2) / ab2[None, :], 0.0, 1.0)
-        proj = a[None, :, :] + t[:, :, None] * ab[None, :, :]
-        d = np.linalg.norm(pts[:, None, :] - proj, axis=2)
-        idx = np.argmin(d, axis=1)
-        ar = np.arange(len(pts))
-        min_d = d[ar, idx]
-        p_near = proj[ar, idx]
-        t_best = t[ar, idx]
-        hit_end = ((idx == 0) & (t_best <= 1e-6)) | (
-            (idx == len(a) - 1) & (t_best >= 1.0 - 1e-6)
-        )
-        return min_d, p_near, hit_end
-
     def mask_to_line(self, mask):
         mask = np.asarray(mask)
         if mask.ndim == 3:
@@ -186,247 +140,203 @@ class StitchAnalysis:
 
         return np.asarray(line, dtype=np.float64) if len(line) >= 2 else None
 
-    def detrend(self, values, x=None, degree=None, robust=True):
-        degree = cfg.detrend_degree if degree is None else degree
-        v = np.asarray(values, dtype=np.float64)
-        if len(v) < degree + 2:
-            base = np.full_like(v, v.mean() if len(v) else 0.0)
-            return v - base, base
+    @staticmethod
+    def _clip_line(line, y_lo, y_hi):
+        if line is None or len(line) < 2 or y_hi <= y_lo:
+            return None
+        line = np.asarray(line, dtype=np.float64)
+        ys = line[:, 1]
+        if ys.min() > y_hi or ys.max() < y_lo:
+            return None
 
-        if x is None:
-            x = np.linspace(0.0, 1.0, len(v), dtype=np.float64)
-        else:
-            x = np.asarray(x, dtype=np.float64)
+        pieces = []
+        if ys.min() < y_lo < ys.max():
+            pieces.append([[np.interp(y_lo, ys, line[:, 0]), y_lo]])
+        interior = line[(ys >= y_lo) & (ys <= y_hi)]
+        if len(interior):
+            pieces.append(interior)
+        if ys.min() < y_hi < ys.max():
+            pieces.append([[np.interp(y_hi, ys, line[:, 0]), y_hi]])
 
-        if not robust:
-            c = np.polyfit(x, v, degree)
-            base = np.polyval(c, x)
-            return v - base, base
+        if not pieces:
+            return None
+        clipped = np.vstack(pieces)
+        clipped = clipped[np.argsort(clipped[:, 1])]
+        return clipped if len(clipped) >= 2 else None
 
-        w = np.ones_like(v, dtype=np.float64)
-        delta = cfg.huber_delta
-        for _ in range(cfg.huber_iters):
-            c = np.polyfit(x, v, degree, w=np.sqrt(w))
-            r = v - np.polyval(c, x)
-            abs_r = np.abs(r)
-            mad = float(np.median(abs_r)) * 1.4826 + 1e-6
-            thr = delta * mad
-            w = np.where(abs_r <= thr, 1.0, thr / (abs_r + 1e-12))
+    @staticmethod
+    def _pair_masks(stitch_masks):
+        if not stitch_masks:
+            return None
+        if len(stitch_masks) >= 3:
+            return np.asarray(stitch_masks[0]), np.asarray(stitch_masks[2])
+        if len(stitch_masks) == 2:
+            return np.asarray(stitch_masks[0]), np.asarray(stitch_masks[1])
+        return None
 
-        base = np.polyval(c, x)
-        return v - base, base
+    def match_lines(self, src, dst, k=3):
+        kk = min(k, len(dst))
+        d = np.linalg.norm(src[:, None, :] - dst[None, :, :], axis=2)
+        idx = np.argsort(d, axis=1)[:, :kk]
+        nearest = np.take_along_axis(d, idx, axis=1)
+        mean = nearest.mean(axis=1)
+        order = np.argsort(src[:, 1])
+        return {"y": src[order, 1], "mean": mean[order]}
 
     def analyze(self, stitch_masks, roi=None):
-        if not stitch_masks or len(stitch_masks) < 3:
+        pair = self._pair_masks(stitch_masks)
+        if pair is None:
             return None
 
-        lines = [self.mask_to_line(m) for m in stitch_masks]
-        if any(line is None for line in lines):
+        left_mask, right_mask = pair
+        left_line = self.mask_to_line(left_mask)
+        right_line = self.mask_to_line(right_mask)
+        if left_line is None or right_line is None:
             return None
 
-        n_pts = cfg.arc_points
-        left_r, _ = self._arc_resample(lines[0], n_pts)
-        center_r, s_c = self._arc_resample(lines[1], n_pts)
-        right_r, _ = self._arc_resample(lines[2], n_pts)
-
-        d_l, p_l, end_l = self._perp_dist_polyline(center_r, left_r)
-        d_r, p_r, end_r = self._perp_dist_polyline(center_r, right_r)
-
-        valid = (
-            (~end_l)
-            & (~end_r)
-            & (s_c >= cfg.valid_s_lo)
-            & (s_c <= cfg.valid_s_hi)
-        )
-        if valid.sum() < cfg.detrend_degree + 4:
-            return None
-
-        s = s_c[valid]
-        dl_raw = d_l[valid]
-        dr_raw = d_r[valid]
-        dl_sm = self._gaussian_smooth_1d(dl_raw, cfg.smooth_sigma)
-        dr_sm = self._gaussian_smooth_1d(dr_raw, cfg.smooth_sigma)
-        w_sm = dl_sm + dr_sm
-        w_med = float(np.median(w_sm))
-        if w_med <= 1e-6:
-            return None
-
-        rl, bl = self.detrend(dl_sm, x=s)
-        rr, br = self.detrend(dr_sm, x=s)
-        tol = float(cfg.deviation_tolerance_pct) / 100.0
-
-        c_pts = center_r[valid]
-        pl_pts = p_l[valid]
-        pr_pts = p_r[valid]
-
-        def build_side(d_sm, d_raw, resid, base, pts):
-            lo = base * (1.0 - tol)
-            hi = base * (1.0 + tol)
-            dev_pct = (d_sm - base) / np.maximum(base, 1e-6) * 100.0
-            vec = pts - c_pts
-            norm = np.linalg.norm(vec, axis=1, keepdims=True) + 1e-12
-            unit = vec / norm
-            corridor_lo = c_pts + lo[:, None] * unit
-            corridor_hi = c_pts + hi[:, None] * unit
-            return {
-                "s": s,
-                "y": s,
-                "mean": d_sm,
-                "raw": d_raw,
-                "resid": resid,
-                "base": base,
-                "lo": lo,
-                "hi": hi,
-                "dev_pct": dev_pct,
-                "pts": pts,
-                "corridor_lo": corridor_lo,
-                "corridor_hi": corridor_hi,
-            }
-
-        result = {
-            "s": s,
-            "tolerance_pct": float(cfg.deviation_tolerance_pct),
-            "width_median": w_med,
-            "width": w_sm,
-            "center_pts": c_pts,
-            "left": build_side(dl_sm, dl_raw, rl, bl, pl_pts),
-            "right": build_side(dr_sm, dr_raw, rr, br, pr_pts),
-        }
-
+        y0 = 0.0
+        span = 1.0
         if roi is not None:
-            h = np.asarray(stitch_masks[0]).shape[0]
+            h = left_mask.shape[0]
             y0, y1 = roi[1] * h, roi[3] * h
             span = (y1 - y0) if y1 > y0 else 1.0
-            for side in ("left", "right"):
-                result[side]["y"] = (result[side]["pts"][:, 1] - y0) / span
+            win_lo = y0 + cfg.deviation_y_lo * span
+            win_hi = y0 + cfg.deviation_y_hi * span
+            left_line = self._clip_line(left_line, win_lo, win_hi)
+            right_line = self._clip_line(right_line, win_lo, win_hi)
+            if left_line is None or right_line is None:
+                return None
+
+        common_lo = max(left_line[:, 1].min(), right_line[:, 1].min())
+        common_hi = min(left_line[:, 1].max(), right_line[:, 1].max())
+        left_line = self._clip_line(left_line, common_lo, common_hi)
+        right_line = self._clip_line(right_line, common_lo, common_hi)
+        if left_line is None or right_line is None:
+            return None
+
+        n_grid = max(2, int(np.ceil((common_hi - common_lo) / self.linestep)) + 1)
+        y_grid = np.linspace(common_lo, common_hi, n_grid)
+        left_line = np.column_stack([
+            np.interp(y_grid, left_line[:, 1], left_line[:, 0]), y_grid
+        ])
+        right_line = np.column_stack([
+            np.interp(y_grid, right_line[:, 1], right_line[:, 0]), y_grid
+        ])
+
+        result = {
+            "left": self.match_lines(left_line, right_line),
+            "right": self.match_lines(right_line, left_line),
+        }
+        for data in result.values():
+            data["y_px"] = np.asarray(data["y"], dtype=np.float64).copy()
+
+        if roi is not None:
+            for data in result.values():
+                data["y"] = (np.asarray(data["y"], dtype=np.float64) - y0) / span
+
+        distances = [
+            np.asarray(result[side]["mean"], dtype=np.float64)
+            for side in ("left", "right")
+        ]
+        avg_distance = float(np.mean(np.concatenate(distances)))
+        if avg_distance <= 1e-6:
+            return None
+
+        tol = float(cfg.distance_tolerance_pct) / 100.0
+        lo = avg_distance * (1.0 - tol)
+        hi = avg_distance * (1.0 + tol)
+
+        result["avg_distance"] = avg_distance
+        result["lo"] = lo
+        result["hi"] = hi
+        result["tolerance_pct"] = float(cfg.distance_tolerance_pct)
+        for side in ("left", "right"):
+            dist = np.asarray(result[side]["mean"], dtype=np.float64)
+            result[side]["ok"] = (dist >= lo) & (dist <= hi)
+
+        corridors = {}
+        for side, src, dst in (
+            ("left", right_line, left_line),
+            ("right", left_line, right_line),
+        ):
+            sign = np.where(dst[:, 0] >= src[:, 0], 1.0, -1.0)
+            lo_pts = np.column_stack([src[:, 0] + sign * lo, src[:, 1]])
+            hi_pts = np.column_stack([src[:, 0] + sign * hi, src[:, 1]])
+            corridors[side] = (lo_pts, hi_pts)
+        result["corridors"] = corridors
 
         return result
 
-    def _side_defect_mask(self, analysis, side, tolerance_pct=None):
-        s = np.asarray(analysis["s"], dtype=np.float64)
-        loc = (s >= cfg.localize_s_lo) & (s <= cfg.localize_s_hi)
-        d = np.asarray(analysis[side]["mean"], dtype=np.float64)
-        base = np.asarray(analysis[side]["base"], dtype=np.float64)
-        tol = (
-            float(cfg.deviation_tolerance_pct if tolerance_pct is None else tolerance_pct)
-            / 100.0
-        )
-        lo = base * (1.0 - tol)
-        hi = base * (1.0 + tol)
-        return ((d < lo) | (d > hi)) & loc
+    # def plot(self, analysis, ax=None, title=None):
+    #     if not analysis:
+    #         return None
 
-    def defect_score(self, analysis, tolerance_pct=None):
-        if not analysis:
-            return None
+    #     fig = None
+    #     if ax is None:
+    #         fig, ax = plt.subplots(figsize=(8, 5))
 
-        tol_pct = float(
-            cfg.deviation_tolerance_pct if tolerance_pct is None else tolerance_pct
-        )
-        s = np.asarray(analysis["s"], dtype=np.float64)
-        loc = (s >= cfg.localize_s_lo) & (s <= cfg.localize_s_hi)
+    #     pair_colors = {
+    #         "left": cfg.STITCH_COLORS[0],
+    #         "right": cfg.STITCH_COLORS[2],
+    #     }
+    #     avg = float(analysis["avg_distance"])
+    #     lo = float(analysis["lo"])
+    #     hi = float(analysis["hi"])
+    #     tol_pct = float(analysis.get("tolerance_pct", cfg.distance_tolerance_pct))
 
-        def side_max_dev(side):
-            dev = np.abs(np.asarray(analysis[side]["dev_pct"], dtype=np.float64))
-            return float(dev[loc].max()) if loc.any() else float(dev.max())
+    #     for name in ("left", "right"):
+    #         data = analysis.get(name)
+    #         if not data:
+    #             continue
+    #         y = np.asarray(data["y"], dtype=np.float64)
+    #         mean = np.asarray(data["mean"], dtype=np.float64)
+    #         ok = np.asarray(data["ok"], dtype=bool)
+    #         sel = (y >= cfg.deviation_y_lo) & (y <= cfg.deviation_y_hi)
+    #         color = np.array(pair_colors[name][::-1]) / 255.0
+    #         ax.plot(
+    #             y[sel], mean[sel], color=color, linewidth=1.5,
+    #             marker="o", markersize=3, label=name, zorder=1,
+    #         )
+    #         ax.scatter(y[sel][ok[sel]], mean[sel][ok[sel]],
+    #                    color="#2ca02c", s=26, zorder=3)
+    #         ax.scatter(y[sel][~ok[sel]], mean[sel][~ok[sel]],
+    #                    color="#d62728", s=26, zorder=4)
 
-        left_mask = self._side_defect_mask(analysis, "left", tol_pct)
-        right_mask = self._side_defect_mask(analysis, "right", tol_pct)
-        left_defect = bool(left_mask.any())
-        right_defect = bool(right_mask.any())
+    #     ax.axhline(avg, color="0.45", linestyle="--", linewidth=1.1, label="avg distance")
+    #     ax.scatter([], [], color="#2ca02c", s=26, label="in range")
+    #     ax.scatter([], [], color="#d62728", s=26, label="out of range")
 
-        defect_sides = []
-        if left_defect:
-            defect_sides.append("left")
-        if right_defect:
-            defect_sides.append("right")
+    #     ax.set_xlim(cfg.deviation_y_lo, cfg.deviation_y_hi)
+    #     ax.set_xlabel("stitch height")
+    #     ax.set_ylabel("distance (px)")
+    #     ax.set_title(
+    #         title
+    #         or f"avg distance = {avg:.1f} px | range {lo:.1f}-{hi:.1f} px (+/-{tol_pct:.0f}%)"
+    #     )
+    #     ax.grid(True)
+    #     ax.legend()
 
-        return {
-            "tolerance_pct": tol_pct,
-            "left_max_dev_pct": side_max_dev("left"),
-            "right_max_dev_pct": side_max_dev("right"),
-            "left_defect": left_defect,
-            "right_defect": right_defect,
-            "defect_sides": defect_sides,
-            "is_defect": bool(defect_sides),
-        }
+    #     if fig is None:
+    #         fig = ax.figure
 
-    def plot(self, analysis, ax=None, title=None):
-        if not analysis:
-            return None
-
-        score = self.defect_score(analysis)
-        tol_pct = score["tolerance_pct"]
-        tol = tol_pct / 100.0
-        s = np.asarray(analysis["s"], dtype=np.float64)
-
-        col_l = np.array(cfg.STITCH_COLORS[0][::-1]) / 255.0
-        col_r = np.array(cfg.STITCH_COLORS[2][::-1]) / 255.0
-        yellow_color = "#E6B800"
-
-        verdict = (
-            f"DEFECT ({','.join(score['defect_sides'])})"
-            if score["is_defect"]
-            else "OK"
-        )
-        auto_title = (
-            f"{verdict} | tol=±{tol_pct:.1f}% | "
-            f"max dev L={score['left_max_dev_pct']:.1f}%, R={score['right_max_dev_pct']:.1f}%"
-        )
-
-        fig = None
-        if ax is None:
-            fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(9, 6.5), sharex=True)
-            panels = [("left", ax1, col_l), ("right", ax2, col_r)]
-        else:
-            panels = [("left", ax, col_l)]
-
-        for side, axis, color in panels:
-            d = np.asarray(analysis[side]["mean"], dtype=np.float64)
-            base = np.asarray(analysis[side]["base"], dtype=np.float64)
-            lo = base * (1.0 - tol)
-            hi = base * (1.0 + tol)
-            dmask = self._side_defect_mask(analysis, side, tol_pct)
-
-            axis.fill_between(s, lo, hi, color=yellow_color, alpha=0.14)
-            axis.plot(s, hi, color=yellow_color, linewidth=1.8, label=f"+{tol_pct:.1f}% bound")
-            axis.plot(s, lo, color=yellow_color, linewidth=1.8, label=f"-{tol_pct:.1f}% bound")
-            axis.plot(s, base, color="0.45", linestyle="--", linewidth=1.1, label="baseline")
-            axis.plot(s, d, color=color, linewidth=2.0, label=f"{side} distance (px)")
-
-            ylo, yhi = axis.get_ylim()
-            if dmask.any():
-                axis.fill_between(
-                    s, ylo, yhi, where=dmask, color="crimson", alpha=0.22, label="defect"
-                )
-            axis.set_ylim(ylo, yhi)
-            axis.set_ylabel(f"{side} dist (px)")
-            axis.grid(True, alpha=0.4)
-            axis.legend(loc="upper right")
-
-        panels[0][1].set_title(title or auto_title)
-        panels[-1][1].set_xlim(cfg.valid_s_lo, cfg.valid_s_hi)
-        panels[-1][1].set_xlabel("normalized arc length along seam (s)")
-
-        if fig is None:
-            fig = panels[0][1].figure
-        else:
-            fig.tight_layout()
-
-        fig.canvas.draw()
-        img = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].copy()
-        plt.close(fig)
-        return img
+    #     fig.canvas.draw()
+    #     img = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].copy()
+    #     plt.close(fig)
+    #     return img
 
     def draw_overlay(self, img, stitch_masks, alpha=0.5, line_thickness=3, colors=None):
+        pair = self._pair_masks(stitch_masks)
+        if pair is None:
+            pair = ()
         if colors is None:
-            colors = cfg.STITCH_COLORS
+            colors = [cfg.STITCH_COLORS[0], cfg.STITCH_COLORS[2]]
         canvas = img.copy()
         if canvas.ndim == 2:
             canvas = cv2.cvtColor(canvas, cv2.COLOR_GRAY2BGR)
 
         line_color = (0, 0, 0)
 
-        for i, mask in enumerate(stitch_masks):
+        for i, mask in enumerate(pair):
             color = colors[i % len(colors)]
             m = np.asarray(mask) > 0
 
@@ -443,49 +353,45 @@ class StitchAnalysis:
         return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
 
     def check_deviation(self, stitch_masks, analysis):
-        tol_pct = float(cfg.deviation_tolerance_pct)
-        tol = tol_pct / 100.0
         deviation = {"left": [], "right": [], "corridors": {}}
+        pair = self._pair_masks(stitch_masks)
+        if pair is None or not analysis:
+            return deviation
+        deviation["corridors"] = analysis.get("corridors", {})
 
-        for idx, side in ((0, "left"), (2, "right")):
+        for mask, side in zip(pair, ("left", "right")):
             segments = []
-            mask = np.asarray(stitch_masks[idx]) > 0
-            if mask.any() and analysis is not None:
-                s = np.asarray(analysis["s"], dtype=np.float64)
-                loc = (s >= cfg.localize_s_lo) & (s <= cfg.localize_s_hi)
-                pts_side = np.asarray(analysis[side]["pts"], dtype=np.float64)
-                c_pts = np.asarray(analysis["center_pts"], dtype=np.float64)
-                base = np.asarray(analysis[side]["base"], dtype=np.float64)
-                vec = pts_side - c_pts
-                unit = vec / (np.linalg.norm(vec, axis=1, keepdims=True) + 1e-12)
-                corridor_lo = c_pts + (base * (1.0 - tol))[:, None] * unit
-                corridor_hi = c_pts + (base * (1.0 + tol))[:, None] * unit
-                if loc.any():
-                    deviation["corridors"][side] = (corridor_lo[loc], corridor_hi[loc])
+            data = analysis.get(side)
+            mask = np.asarray(mask) > 0
+            if mask.any() and data is not None:
+                line_y = data.get("y_px")
+                if line_y is not None:
+                    line_y = np.asarray(line_y, dtype=np.float64)
+                    ok = np.asarray(data["ok"], dtype=np.float64)
 
-                defect = self._side_defect_mask(analysis, side, tol_pct)
-
-                contours, _ = cv2.findContours(
-                    mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
-                )
-                for cnt in contours:
-                    cnt = cnt.reshape(-1, 2)
-                    if defect.any():
-                        diff = cnt[:, None, :].astype(np.float64) - pts_side[None, :, :]
-                        nearest = np.argmin(np.sum(diff * diff, axis=2), axis=1)
-                        defect_here = defect[nearest]
-                    else:
-                        defect_here = np.zeros(len(cnt), dtype=bool)
-
-                    for k in range(len(cnt) - 1):
-                        ok = not (defect_here[k] or defect_here[k + 1])
-                        segments.append((tuple(cnt[k]), tuple(cnt[k + 1]), ok))
+                    contours, _ = cv2.findContours(
+                        mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
+                    )
+                    y_lo, y_hi = line_y.min(), line_y.max()
+                    for cnt in contours:
+                        cnt = cnt.reshape(-1, 2)
+                        ok_here = np.interp(
+                            cnt[:, 1].astype(np.float64), line_y, ok
+                        ) > 0.5
+                        in_range = (
+                            (cnt[:, 1] >= y_lo) & (cnt[:, 1] <= y_hi)
+                        )
+                        for k in range(len(cnt) - 1):
+                            if not (in_range[k] and in_range[k + 1]):
+                                continue
+                            ok_seg = bool(ok_here[k] and ok_here[k + 1])
+                            segments.append((tuple(cnt[k]), tuple(cnt[k + 1]), ok_seg))
             deviation[side] = segments
         return deviation
 
     def draw_deviation(self, img, deviation, ok_color=(0, 255, 0),
-                       bad_color=(0, 0, 255), corridor_color=(0, 255, 255),
-                       thickness=4, corridor_thickness=2):
+                       bad_color=(0, 0, 255), thickness=4,
+                       corridor_color=(0, 255, 255), corridor_thickness=2):
         canvas = img.copy()
         if canvas.ndim == 2:
             canvas = cv2.cvtColor(canvas, cv2.COLOR_GRAY2BGR)
@@ -501,7 +407,8 @@ class StitchAnalysis:
                 if len(curve) >= 2:
                     pts = np.round(curve).astype(np.int32).reshape(-1, 1, 2)
                     cv2.polylines(
-                        canvas, [pts], False, corridor_color, corridor_thickness, cv2.LINE_AA
+                        canvas, [pts], False, corridor_color,
+                        corridor_thickness, cv2.LINE_AA,
                     )
 
         return cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)
@@ -521,8 +428,7 @@ def main(img):
     mask_all = mask_all / mask_all.max()
 
     analysis = sa.analyze(res_seg["stitch_masks"], roi=seg.roi)
-    score = sa.defect_score(analysis)
-    plot_img = sa.plot(analysis)
+    # plot_img = sa.plot(analysis)
     vis = sa.draw_overlay(img, res_seg["stitch_masks"])
     deviation = sa.check_deviation(res_seg["stitch_masks"], analysis)
     res_img = sa.draw_deviation(img, deviation)
@@ -531,8 +437,7 @@ def main(img):
         "res_img": res_img,
         "mask_all": mask_all,
         "overlay": vis,
-        "plot": plot_img,
-        "score": score,
+        "plot": vis,
     }
 
     return ret
@@ -547,4 +452,3 @@ if __name__ == "__main__":
     plt.figure()
     plt.imshow(res["mask_all"])
     plt.show()
-
