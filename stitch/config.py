@@ -20,9 +20,23 @@ intersection = 0.5
 linestep = 10
 conf=0.5
 
-deviation_window = 10
-deviation_frac = 0.9
-deviation_threshold = 2.5
-deviation_y_lo = 0.1
-deviation_y_hi = 0.9
+arc_points = 120
+smooth_sigma = 2.0
+valid_s_lo = 0.08
+valid_s_hi = 0.92
+localize_s_lo = 0.15
+localize_s_hi = 0.85
+
 detrend_degree = 2
+huber_delta = 1.2
+huber_iters = 20
+
+defect_asym_threshold = 1.40
+defect_excess_pct = 0.50
+defect_width_in_pct = 3.8
+defect_width_out_pct = 5.0
+
+deviation_z_in = 1.5
+deviation_z_out = 3.5
+deviation_window = 10
+deviation_frac = 0.6
