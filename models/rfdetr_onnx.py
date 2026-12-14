@@ -27,11 +27,6 @@ class RfdetrONNXBase:
         self.std = np.asarray(std, dtype=np.float32)
 
     def _infer_num_classes(self):
-        """Число реальных классов из выхода ``labels``.
-
-        RF-DETR отдаёт ``num_classes + 1`` логитов на запрос: последний — это
-        background/no-object класс, его в счёт не берём.
-        """
         for out in self.session.get_outputs():
             if out.name == "labels":
                 last = out.shape[-1]
@@ -124,14 +119,18 @@ class RfdetrONNXBase:
 
 
 class RfdetrONNXDet(RfdetrONNXBase):
-    def __init__(self, onnx_path, device, det_threshold, det_max_boxes=300):
+    def __init__(
+            self, onnx_path, device, 
+            det_threshold, det_nms_iou_thre, det_max_boxes=300
+        ):
         super().__init__(onnx_path, device)
         self.det_threshold = det_threshold
         self.det_max_boxes = det_max_boxes
+        self.nms_iou_threshold = det_nms_iou_thre
 
     def postprocess(self, outputs, origin_height, origin_width,
-                    confidence_threshold, max_number_boxes, nms_iou_threshold=0.7):
-        scores, _, boxes, _ = self._decode(
+                    confidence_threshold, max_number_boxes):
+        scores, class_ids, boxes, _ = self._decode(
             outputs, origin_height, origin_width,
             confidence_threshold, max_number_boxes,
         )
@@ -144,8 +143,9 @@ class RfdetrONNXDet(RfdetrONNXBase):
                 float(boxes[i][1]),
                 float(boxes[i][2]),
                 float(boxes[i][3]),
+                int(class_ids[i]),
             ])
-        preds = apply_nms(preds, nms_iou_threshold)
+        preds = apply_nms(preds, self.nms_iou_threshold)
 
         return preds
 
@@ -206,19 +206,12 @@ class RfdetrONNXSeg(RfdetrONNXBase):
         return predictions
 
     def predict(self, image):
-        """Детекции как список dict: score / label / box / mask."""
         origin_height, origin_width = image.shape[:2]
         input_image = self.preprocess(image)
         outputs = self.session.run(None, {self.input_name: input_image})
         return self.postprocess(outputs, origin_height, origin_width)
 
     def process(self, image):
-        """Вернуть ``{номер класса: маска}``.
-
-        Для каждого класса берётся лучшая по score детекция; ключ — номер класса
-        модели (label). Этот же номер вызывающий код использует как ``side``.
-        Работает для любого числа классов.
-        """
         detections = self.predict(image)
         height, width = image.shape[:2]
 
@@ -243,9 +236,9 @@ class RfdetrONNXKeypoints(RfdetrONNXBase):
 
     def postprocess(self, outputs, origin_height, origin_width):
         named = {o.name: a for o, a in zip(self.session.get_outputs(), outputs)}
-        dets = named["dets"][0]        # (100,4) cxcywh норм
-        logits = named["labels"][0]    # (100,2)
-        kps = named["keypoints"][0]    # (100,3,8)
+        dets = named["dets"][0]
+        logits = named["labels"][0]
+        kps = named["keypoints"][0]
 
         prob = self.sigmoid(logits)
         nc = self.num_classes if self.num_classes else prob.shape[-1] - 1
