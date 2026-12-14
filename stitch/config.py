@@ -31,12 +31,4 @@ detrend_degree = 2
 huber_delta = 1.2
 huber_iters = 20
 
-defect_asym_threshold = 1.40
-defect_excess_pct = 0.50
-defect_width_in_pct = 3.8
-defect_width_out_pct = 5.0
-
-deviation_z_in = 1.5
-deviation_z_out = 3.5
-deviation_window = 10
-deviation_frac = 0.6
+deviation_tolerance_pct = 2.0
