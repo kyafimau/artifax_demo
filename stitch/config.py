@@ -22,6 +22,7 @@ conf=0.5
 
 deviation_window = 10
 deviation_frac = 0.9
-deviation_threshold = 5.0
+deviation_threshold = 2.5
 deviation_y_lo = 0.1
 deviation_y_hi = 0.9
+detrend_degree = 2

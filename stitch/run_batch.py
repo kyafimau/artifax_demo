@@ -15,8 +15,8 @@ from pathlib import Path
 from stitch.analyze import Segmentation, StitchAnalysis
 
 
-IN_DIR = Path(r"C:\Users\k2.efimov\scripts\rfx_leathher\data\final\o1\images\stitch_view\right")
-OUT_DIR = Path(r"C:\Users\k2.efimov\scripts\rfx_leathher\data\final\o1\images\stitch_view\right\results_mad")
+IN_DIR = Path(r"C:\Users\k2.efimov\scripts\rfx_leathher\data\final\o1\images\stitch_view\p2")
+OUT_DIR = Path(r"C:\Users\k2.efimov\scripts\rfx_leathher\data\final\o1\images\stitch_view\p2\results")
 
 
 def main():

@@ -172,6 +172,30 @@ class StitchAnalysis:
 
         return result
 
+    def detrend(self, values, degree=None):
+        degree = cfg.detrend_degree if degree is None else degree
+        v = np.asarray(values, dtype=np.float64)
+        if len(v) < degree + 2:
+            return v - v.mean(), np.full_like(v, v.mean())
+
+        x = np.arange(len(v), dtype=np.float64)
+        c = np.polyfit(x, v, degree)
+        base = np.polyval(c, x)
+        return v - base, base
+
+    def defect_score(self, analysis):
+        rl, _ = self.detrend(np.asarray(analysis["left"]["mean"], dtype=np.float64))
+        rr, _ = self.detrend(np.asarray(analysis["right"]["mean"], dtype=np.float64))
+        y = np.asarray(analysis["left"]["y"], dtype=np.float64)
+        sel = (y >= cfg.deviation_y_lo) & (y <= cfg.deviation_y_hi)
+        sl = float(rl[sel].std())
+        sr = float(rr[sel].std())
+        return {
+            "left_std": sl,
+            "right_std": sr,
+            "asymmetry": sl / (sr + 1e-6),
+        }
+
     def plot(self, analysis, ax=None, title=None):
         if not analysis:
             return None
@@ -190,14 +214,14 @@ class StitchAnalysis:
                 continue
             y = np.asarray(data["y"], dtype=np.float64)
             mean = np.asarray(data["mean"], dtype=np.float64)
-            sel = (y >= 0.1) & (y <= 0.9)
-            mean = mean - mean[sel].mean()
+            resid, _ = self.detrend(mean)
+            sel = (y >= cfg.deviation_y_lo) & (y <= cfg.deviation_y_hi)
             color = np.array(pair_colors[name][::-1]) / 255.0
-            ax.plot(y[sel], mean[sel], marker="o", color=color, label=name)
+            ax.plot(y[sel], resid[sel], marker="o", color=color, label=name)
 
-        ax.set_xlim(0.1, 0.9)
+        ax.set_xlim(cfg.deviation_y_lo, cfg.deviation_y_hi)
         ax.set_xlabel("stitch height")
-        ax.set_ylabel("distance")
+        ax.set_ylabel("residual (px)")
         ax.set_title(title or "stitch distance")
         ax.grid(True)
         ax.legend()
@@ -251,9 +275,8 @@ class StitchAnalysis:
                     dist = np.asarray(analysis[side]["mean"], dtype=np.float64)
                     y = np.asarray(analysis[side]["y"], dtype=np.float64)
                     sel = (y >= cfg.deviation_y_lo) & (y <= cfg.deviation_y_hi)
-                    baseline = dist[sel].mean()
-                    dev = dist - baseline
-                    above = (np.abs(dev) > threshold) & sel
+                    resid, _ = self.detrend(dist)
+                    above = (np.abs(resid) > threshold) & sel
 
                     kernel = np.ones(min(window, len(above)), dtype=np.float64)
                     count = np.convolve(above.astype(np.float64), kernel, mode="same")
