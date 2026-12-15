@@ -20,6 +20,6 @@ intersection = 0.5
 linestep = 10
 conf=0.5
 
-distance_tolerance_pct = 10.0
-deviation_y_lo = 0.1
-deviation_y_hi = 0.9
+tols = [0.03, 0.06, 0.1]
+deviation_y_lo = 0.05
+deviation_y_hi = 0.95
