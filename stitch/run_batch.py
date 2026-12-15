@@ -6,10 +6,10 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import cv2
+import numpy as np
 import traceback
 from pathlib import Path
 
-from stitch import config as cfg
 from stitch.analyze import Segmentation, StitchAnalysis
 
 
@@ -21,13 +21,9 @@ def main():
     seg = Segmentation()
     sa = StitchAnalysis()
 
-    (OUT_DIR / "overlay").mkdir(parents=True, exist_ok=True)
-    variant_dirs = {}
-    for idx, tol in enumerate(cfg.tols):
-        key = f"deviation_imgs_{idx}"
-        variant_dir = OUT_DIR / key
-        variant_dir.mkdir(parents=True, exist_ok=True)
-        variant_dirs[tol] = variant_dir
+    (OUT_DIR / "deviation").mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "plot").mkdir(parents=True, exist_ok=True)
+    (OUT_DIR / "mask_all").mkdir(parents=True, exist_ok=True)
 
     paths = sorted(IN_DIR.rglob("*.png"))
     print("images:", len(paths), flush=True)
@@ -40,27 +36,34 @@ def main():
                 continue
 
             res = seg.process(img, refine_stitch=True)
-            analysis = sa.analyze(
-                res["stitch_masks"], roi=seg.roi, tols=cfg.tols
-            )
+            analysis = sa.analyze(res["stitch_masks"], roi=seg.roi)
             if analysis is None:
                 print(f"[{i}/{len(paths)}] SKIP (no analysis): {p.name}", flush=True)
                 continue
 
-            overlay = sa.draw_overlay(img, res["stitch_masks"])
+            mask_ids = np.zeros(res["mask"].shape, dtype=np.uint8)
+            mask_ids[res["mask"]] = 1
+            mask_ids[res["mask_stitch_raw"]] = 2
+            for idx, sm in enumerate(res["stitch_masks"]):
+                mask_ids[sm > 0] = 3 + idx
+            mask_all = sa.mask_map_to_image(mask_ids)
             cv2.imwrite(
-                str(OUT_DIR / "overlay" / f"{p.stem}.png"),
-                cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR),
+                str(OUT_DIR / "mask_all" / f"{p.stem}.png"),
+                cv2.cvtColor(mask_all, cv2.COLOR_RGB2BGR),
             )
 
-            for tol in cfg.tols:
-                variant = analysis["variants"][tol]
-                check = sa.check_deviation(res["stitch_masks"], variant)
-                deviation_img = sa.draw_deviation(img, check)
+            check = sa.check_deviation(res["stitch_masks"], analysis)
+            deviation_img = sa.draw_deviation(img, check)
+            cv2.imwrite(
+                str(OUT_DIR / "deviation" / f"{p.stem}.png"),
+                cv2.cvtColor(deviation_img, cv2.COLOR_RGB2BGR),
+            )
 
+            plot_img = sa.plot(analysis)
+            if plot_img is not None:
                 cv2.imwrite(
-                    str(variant_dirs[tol] / f"{p.stem}.png"),
-                    cv2.cvtColor(deviation_img, cv2.COLOR_RGB2BGR),
+                    str(OUT_DIR / "plot" / f"{p.stem}.png"),
+                    cv2.cvtColor(plot_img, cv2.COLOR_RGB2BGR),
                 )
 
             print(f"[{i}/{len(paths)}] saved {p.stem}", flush=True)

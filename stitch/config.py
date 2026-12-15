@@ -17,9 +17,9 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 seg_inps = 512
 crop_size = 224
 intersection = 0.5
-linestep = 10
+linestep = 5
 conf=0.5
 
-tols = [0.03, 0.06, 0.1]
-deviation_y_lo = 0.05
-deviation_y_hi = 0.95
+distance_points = 15
+deviation_y_lo = 0.07
+deviation_y_hi = 0.93
